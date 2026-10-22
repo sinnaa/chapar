@@ -22,6 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// We store this in `/tmp/` so that both non-root users (like Raycast or normal terminal shells)
 /// and root (`sudo`) can read and write the state without permission conflicts.
 pub const STATE_FILE_PATH: &str = "/tmp/chapar-state.json";
+pub const LEGACY_STATE_FILE_PATH: &str = "/tmp/iran-vpn-bypass-state.json";
 
 /// Represents the active state of the VPN bypass.
 ///
@@ -78,9 +79,20 @@ impl Default for BypassState {
 
 impl BypassState {
     /// Loads the current state from disk.
-    /// If the state file does not exist, returns `BypassState::default()`.
+    /// If the state file does not exist, checks for legacy state file, otherwise returns default.
     pub fn load() -> Result<Self> {
-        Self::load_from_path(Path::new(STATE_FILE_PATH))
+        let path = Path::new(STATE_FILE_PATH);
+        if path.exists() {
+            return Self::load_from_path(path);
+        }
+        let legacy = Path::new(LEGACY_STATE_FILE_PATH);
+        if legacy.exists() {
+            if let Ok(st) = Self::load_from_path(legacy) {
+                let _ = st.save();
+                return Ok(st);
+            }
+        }
+        Ok(Self::default())
     }
 
     /// Loads the state from a specific path. Useful for tests.
@@ -114,11 +126,11 @@ impl BypassState {
         Ok(())
     }
 
-    /// Resets the state file to inactive.
+    /// Resets the state file to inactive and removes state files.
     pub fn clear() -> Result<()> {
-        let mut inactive = Self::default();
-        inactive.active = false;
-        inactive.save()
+        let _ = fs::remove_file(STATE_FILE_PATH);
+        let _ = fs::remove_file(LEGACY_STATE_FILE_PATH);
+        Ok(())
     }
 
     /// Returns the current Unix timestamp in seconds.

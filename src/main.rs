@@ -176,25 +176,41 @@ fn handle_stop() -> Result<()> {
     }
 
     let state = BypassState::load()?;
-    if !state.active && state.routes.is_empty() {
+    let routes_to_delete = if !state.routes.is_empty() {
+        state.routes.clone()
+    } else {
+        fetch_and_merge_rules(false, |_| {}).unwrap_or_default()
+    };
+
+    let resolver_exists = std::path::Path::new("/etc/resolver/ir").exists();
+    if routes_to_delete.is_empty() && !resolver_exists {
         println!("Split tunneling is already inactive.");
         return Ok(());
     }
 
-    let flushed = delete_routes(&state.routes, |msg| {
-        println!("  {}", msg);
-    })?;
+    let flushed = if !routes_to_delete.is_empty() {
+        delete_routes(&routes_to_delete, |msg| {
+            println!("  {}", msg);
+        })?
+    } else {
+        0
+    };
 
     let _ = remove_split_dns();
     BypassState::clear()?;
 
-    println!("Split tunneling stopped. Flushed {} routes.", flushed);
+    println!("Split tunneling stopped. Flushed {} routes. All traffic returned to VPN.", flushed);
     Ok(())
 }
 
 fn handle_toggle() -> Result<()> {
     let state = BypassState::load().unwrap_or_default();
-    if state.active {
+    let probe_ip = "185.188.104.10";
+    let probe_iface = query_route_interface(probe_ip).unwrap_or_default();
+    let resolver_exists = std::path::Path::new("/etc/resolver/ir").exists();
+    let kernel_active = (!probe_iface.is_empty() && !probe_iface.starts_with("utun")) || resolver_exists;
+
+    if state.active || kernel_active {
         handle_stop()
     } else {
         handle_start(false)
@@ -202,12 +218,34 @@ fn handle_toggle() -> Result<()> {
 }
 
 fn handle_status(json_mode: bool) -> Result<()> {
-    let state = BypassState::load().unwrap_or_default();
+    let mut state = BypassState::load().unwrap_or_default();
     let vpn_info = detect_expressvpn();
+
+    // Verify against kernel routing table reality
+    let probe_ip = "185.188.104.10";
+    let probe_iface = query_route_interface(probe_ip).unwrap_or_default();
+    let resolver_exists = std::path::Path::new("/etc/resolver/ir").exists();
+    let physical_gw = get_physical_gateway().ok();
+
+    let kernel_active = if let Some(ref gw) = physical_gw {
+        probe_iface == gw.interface || resolver_exists
+    } else {
+        resolver_exists
+    };
+
+    let is_active = state.active || kernel_active;
+    if !state.active && kernel_active {
+        state.active = true;
+        if let Some(ref gw) = physical_gw {
+            state.gateway = gw.ip.clone();
+            state.interface = gw.interface.clone();
+        }
+        state.split_dns_active = resolver_exists;
+    }
 
     if json_mode {
         let json_output = serde_json::json!({
-            "active": state.active,
+            "active": is_active,
             "route_count": state.route_count,
             "gateway": state.gateway,
             "interface": state.interface,
@@ -223,7 +261,7 @@ fn handle_status(json_mode: bool) -> Result<()> {
     println!("Chapar Status:");
     println!(
         "  Split Tunnel:     {}",
-        if state.active {
+        if is_active {
             "Active".bold().green()
         } else {
             "Inactive".bold().red()
@@ -240,9 +278,11 @@ fn handle_status(json_mode: bool) -> Result<()> {
     if let Some(tunnel) = vpn_info.tunnel_interface {
         println!("  VPN Tunnel:       {}", tunnel);
     }
-    if state.active {
+    if is_active {
         println!("  Physical Gateway: {} ({})", state.gateway.bold(), state.interface);
-        println!("  Domestic Routes:  {}", state.route_count.to_string().bold().green());
+        if state.route_count > 0 {
+            println!("  Domestic Routes:  {}", state.route_count.to_string().bold().green());
+        }
         println!(
             "  Split DNS:        {}",
             if state.split_dns_active {
@@ -252,7 +292,7 @@ fn handle_status(json_mode: bool) -> Result<()> {
             }
         );
         println!("  Uptime:           {}", state.uptime_formatted());
-    } else if let Ok(gw) = get_physical_gateway() {
+    } else if let Some(ref gw) = physical_gw {
         println!("  Physical Gateway: {} ({})", gw.ip, gw.interface);
     }
 
