@@ -45,6 +45,12 @@ brew tap sinnaa/tap
 brew install chapar
 ```
 
+Or install directly from the formula URL without tapping:
+
+```bash
+brew install https://raw.githubusercontent.com/sinnaa/homebrew-tap/main/Formula/chapar.rb
+```
+
 ### From Source (Cargo)
 
 Prerequisites: Rust toolchain (1.75+).
