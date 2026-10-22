@@ -10,9 +10,9 @@
 # Documentation:
 # @raycast.description View domestic split tunneling status
 
-BIN="$HOME/.local/bin/chapar"
+BIN="$(command -v chapar 2>/dev/null || echo "$HOME/.local/bin/chapar")"
 
-if [ ! -f "$BIN" ]; then
+if [ ! -f "$BIN" ] && ! command -v "$BIN" >/dev/null 2>&1; then
     echo "Not Installed"
     exit 0
 fi

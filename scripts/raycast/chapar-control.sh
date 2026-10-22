@@ -12,11 +12,11 @@
 # Documentation:
 # @raycast.description Manage domestic split tunneling outside VPN
 
-BIN="$HOME/.local/bin/chapar"
+BIN="$(command -v chapar 2>/dev/null || echo "$HOME/.local/bin/chapar")"
 ACTION="${1:-status}"
 
-if [ ! -f "$BIN" ]; then
-    echo "Error: $BIN not found."
+if [ ! -f "$BIN" ] && ! command -v "$BIN" >/dev/null 2>&1; then
+    echo "Error: chapar not found in PATH or ~/.local/bin."
     exit 1
 fi
 
