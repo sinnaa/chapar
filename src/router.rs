@@ -33,6 +33,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const RESOLVER_DIR: &str = "/etc/resolver";
 pub const RESOLVER_IR_FILE: &str = "/etc/resolver/ir";
+pub const PF_ANCHOR_NAME: &str = "chapar";
+pub const PF_TABLE_NAME: &str = "chapar_domestic";
 
 /// Checks whether the current process is running with root (`sudo`) privileges.
 /// Modifying the macOS kernel routing table requires root (UID 0).
@@ -183,6 +185,155 @@ pub fn remove_split_dns() -> Result<()> {
     Ok(())
 }
 
+/// Checks whether `pfctl -s info` reports PF as enabled.
+pub fn is_pf_enabled(pf_info_output: &str) -> bool {
+    pf_info_output
+        .lines()
+        .any(|line| line.trim().starts_with("Status: Enabled"))
+}
+
+/// Formats PF anchor rules allowing domestic CIDRs and local `.ir` DNS queries
+/// to bypass VPN firewall anchors (such as `com.express.vpn`).
+pub fn format_pf_anchor_rules(cidrs: &[String], interface: &str, gateway: &str) -> String {
+    let mut rules = String::new();
+    if !cidrs.is_empty() {
+        rules.push_str(&format!(
+            "table <{}> persist {{ {} }}\n",
+            PF_TABLE_NAME,
+            cidrs.join(", ")
+        ));
+        rules.push_str(&format!(
+            "pass out quick on {} inet from any to <{}> keep state\n",
+            interface, PF_TABLE_NAME
+        ));
+    }
+    rules.push_str(&format!(
+        "pass out quick on {} inet proto {{ udp, tcp }} from any to {} port 53 keep state\n",
+        interface, gateway
+    ));
+    rules
+}
+
+/// Inserts `anchor "<anchor_name>" all` before `com.express.vpn` (preserving
+/// ExpressVPN's requirement that its anchor remain the last filter rule),
+/// or appends it at the end if `com.express.vpn` is not present.
+/// Any existing `<anchor_name>` anchor lines are stripped first for idempotency.
+pub fn insert_pf_anchor_into_ruleset(current_rules: &str, anchor_name: &str) -> String {
+    let target_marker = format!("\"{}\"", anchor_name);
+    let anchor_line = format!("anchor \"{}\" all", anchor_name);
+
+    let mut result: Vec<String> = Vec::new();
+    let mut inserted = false;
+
+    for line in current_rules.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.contains(&target_marker) {
+            continue;
+        }
+        if !inserted && trimmed.contains("com.express.vpn") {
+            result.push(anchor_line.clone());
+            inserted = true;
+        }
+        result.push(line.to_string());
+    }
+
+    if !inserted {
+        result.push(anchor_line);
+    }
+
+    let mut out = result.join("\n");
+    out.push('\n');
+    out
+}
+
+/// Removes any line referencing `anchor "<anchor_name>"` from the PF filter ruleset.
+pub fn remove_pf_anchor_from_ruleset(current_rules: &str, anchor_name: &str) -> String {
+    let target_marker = format!("\"{}\"", anchor_name);
+    let kept: Vec<&str> = current_rules
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.is_empty() && !trimmed.contains(&target_marker)
+        })
+        .collect();
+
+    if kept.is_empty() {
+        String::new()
+    } else {
+        let mut out = kept.join("\n");
+        out.push('\n');
+        out
+    }
+}
+
+/// Configures a PF anchor (`chapar`) so bypassed domestic traffic and local DNS
+/// queries are permitted when a VPN firewall (e.g. ExpressVPN Network Lock) is active.
+///
+/// Returns `Ok(true)` if PF is enabled and the anchor was installed, or `Ok(false)`
+/// if PF is currently disabled.
+pub fn setup_pf_bypass(cidrs: &[String], interface: &str, gateway: &str) -> Result<bool> {
+    if !check_is_root() {
+        bail!("Root privileges required to configure PF firewall bypass");
+    }
+
+    let info = cmd!("pfctl", "-s", "info")
+        .stderr_to_stdout()
+        .read()
+        .unwrap_or_default();
+
+    if !is_pf_enabled(&info) {
+        return Ok(false);
+    }
+
+    let current_rules = cmd!("pfctl", "-sr")
+        .stderr_null()
+        .read()
+        .unwrap_or_default();
+
+    let updated_rules = insert_pf_anchor_into_ruleset(&current_rules, PF_ANCHOR_NAME);
+    cmd!("pfctl", "-R", "-f", "-")
+        .stdin_bytes(updated_rules)
+        .stdout_null()
+        .stderr_null()
+        .run()
+        .context("Failed to register chapar anchor in PF filter ruleset")?;
+
+    let anchor_rules = format_pf_anchor_rules(cidrs, interface, gateway);
+    cmd!("pfctl", "-a", PF_ANCHOR_NAME, "-f", "-")
+        .stdin_bytes(anchor_rules)
+        .stdout_null()
+        .stderr_null()
+        .run()
+        .context("Failed to load PF bypass rules into chapar anchor")?;
+
+    Ok(true)
+}
+
+/// Flushes the `chapar` PF anchor and removes it from the main PF filter ruleset.
+pub fn remove_pf_bypass() -> Result<()> {
+    if !check_is_root() {
+        bail!("Root privileges required to remove PF firewall bypass");
+    }
+
+    let _ = cmd!("pfctl", "-a", PF_ANCHOR_NAME, "-F", "all")
+        .stdout_null()
+        .stderr_null()
+        .run();
+
+    if let Ok(current_rules) = cmd!("pfctl", "-sr").stderr_null().read() {
+        if current_rules.contains(PF_ANCHOR_NAME) {
+            let cleaned = remove_pf_anchor_from_ruleset(&current_rules, PF_ANCHOR_NAME);
+            let _ = cmd!("pfctl", "-R", "-f", "-")
+                .stdin_bytes(cleaned)
+                .stdout_null()
+                .stderr_null()
+                .run();
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +349,43 @@ mod tests {
     fn test_root_check_returns_bool() {
         // Just verify check_is_root executes without crashing
         let _ = check_is_root();
+    }
+
+    #[test]
+    fn test_is_pf_enabled() {
+        assert!(is_pf_enabled("Status: Enabled for 0 days 00:42:10\nDebug: Urgent\n"));
+        assert!(!is_pf_enabled("Status: Disabled\n"));
+    }
+
+    #[test]
+    fn test_format_pf_anchor_rules() {
+        let cidrs = vec!["2.57.3.0/24".to_string(), "185.188.104.0/22".to_string()];
+        let rules = format_pf_anchor_rules(&cidrs, "en0", "192.168.31.1");
+        assert!(rules.contains("table <chapar_domestic> persist { 2.57.3.0/24, 185.188.104.0/22 }"));
+        assert!(rules.contains("pass out quick on en0 inet from any to <chapar_domestic> keep state"));
+        assert!(rules.contains("pass out quick on en0 inet proto { udp, tcp } from any to 192.168.31.1 port 53 keep state"));
+    }
+
+    #[test]
+    fn test_insert_pf_anchor_before_expressvpn() {
+        let current = "anchor \"com.apple/*\" all\nanchor \"com.express.vpn/*\" all\n";
+        let updated = insert_pf_anchor_into_ruleset(current, "chapar");
+        assert_eq!(
+            updated,
+            "anchor \"com.apple/*\" all\nanchor \"chapar\" all\nanchor \"com.express.vpn/*\" all\n"
+        );
+        // Idempotent when run twice
+        let updated_twice = insert_pf_anchor_into_ruleset(&updated, "chapar");
+        assert_eq!(updated_twice, updated);
+    }
+
+    #[test]
+    fn test_remove_pf_anchor_from_ruleset() {
+        let current = "anchor \"com.apple/*\" all\nanchor \"chapar\" all\nanchor \"com.express.vpn/*\" all\n";
+        let cleaned = remove_pf_anchor_from_ruleset(current, "chapar");
+        assert_eq!(
+            cleaned,
+            "anchor \"com.apple/*\" all\nanchor \"com.express.vpn/*\" all\n"
+        );
     }
 }

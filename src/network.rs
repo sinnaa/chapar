@@ -64,15 +64,28 @@ pub fn parse_physical_gateway(netstat_output: &str) -> Option<PhysicalGateway> {
 }
 
 /// Parses process and routing outputs to determine ExpressVPN status.
+///
+/// Supports both legacy `NEPacketTunnelProvider` (`ExpressVPN PacketTunnel` + `default ... utunX`)
+/// and modern ExpressVPN (`expressvpn-daemon` / `expressvpn-lightway-rs` + `0/1` / `128.0/1` on `utunX`).
 pub fn parse_vpn_status(ps_output: &str, netstat_output: &str) -> VpnStatus {
-    let is_running = ps_output
-        .lines()
-        .any(|line| line.contains("ExpressVPN PacketTunnel") || line.contains("ExpressVPN.app"));
+    let is_running = ps_output.lines().any(|line| {
+        line.contains("ExpressVPN PacketTunnel")
+            || line.contains("ExpressVPN.app")
+            || line.contains("expressvpn-daemon")
+            || line.contains("expressvpn-lightway")
+            || line.contains("expressvpn-openvpn")
+            || line.contains("expressvpn-amneziawg")
+    });
 
     let mut tunnel_interface = None;
     for line in netstat_output.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 4 && parts[0] == "default" {
+        if parts.len() >= 4
+            && matches!(
+                parts[0],
+                "default" | "0/1" | "0.0.0.0/1" | "128.0/1" | "128.0.0.0/1"
+            )
+        {
             let netif = parts[3];
             if netif.starts_with("utun") {
                 tunnel_interface = Some(netif.to_string());
@@ -218,6 +231,16 @@ default            link#26            UCSg                utun5
         let status = parse_vpn_status(ps_sample, netstat_sample);
         assert!(status.is_running);
         assert_eq!(status.tunnel_interface, Some("utun5".to_string()));
+    }
+
+    #[test]
+    fn test_parse_vpn_status_modern_lightway_detected() {
+        let ps_sample = "root 80221 0.0 0.4 /Applications/ExpressVPN.app/Contents/MacOS/expressvpn-daemon\nroot 90357 1.8 0.1 /Applications/ExpressVPN.app/Contents/MacOS/expressvpn-lightway-rs --config-file /Library/Application Support/com.express.vpn/lightway.json";
+        let netstat_sample = "0/1                100.64.0.5         UGScg               utun9\ndefault            192.168.31.1       UGScg                 en0\n128.0/1            100.64.0.5         UGSc                utun9";
+
+        let status = parse_vpn_status(ps_sample, netstat_sample);
+        assert!(status.is_running);
+        assert_eq!(status.tunnel_interface, Some("utun9".to_string()));
     }
 
     #[test]

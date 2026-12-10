@@ -31,6 +31,7 @@ fn test_rules_and_state_integration() {
         activated_at: BypassState::current_timestamp(),
         routes: cidrs.clone(),
         split_dns_active: true,
+        pf_bypass_active: false,
     };
 
     // Save and verify reloading

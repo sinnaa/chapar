@@ -4,7 +4,10 @@
 //! gateway, while preserving VPN routing for general internet traffic.
 
 use chapar::network::{detect_expressvpn, get_physical_gateway, query_route_interface};
-use chapar::router::{apply_routes, check_is_root, delete_routes, remove_split_dns, setup_split_dns};
+use chapar::router::{
+    apply_routes, check_is_root, delete_routes, remove_pf_bypass, remove_split_dns,
+    setup_pf_bypass, setup_split_dns,
+};
 use chapar::rules::fetch_and_merge_rules;
 use chapar::state::BypassState;
 
@@ -17,7 +20,7 @@ use std::time::Instant;
 #[derive(Parser)]
 #[command(
     name = "chapar",
-    version = "0.1.0",
+    version = env!("CARGO_PKG_VERSION"),
     about = "Split-tunneling utility for macOS to route domestic traffic outside VPN tunnels",
     long_about = "Injects Iranian CIDR subnets from Iran-v2ray-rules into the macOS kernel routing table\n\
                   so domestic traffic bypasses the VPN tunnel and exits directly via the physical gateway."
@@ -124,6 +127,23 @@ fn handle_start(force_refresh: bool) -> Result<()> {
         println!("Configured split DNS for *.ir via {}", gateway.ip.green());
     }
 
+    // 6. Configure PF firewall bypass if PF is active (e.g. ExpressVPN Network Lock)
+    let pf_bypass_active = match setup_pf_bypass(&cidrs, &gateway.interface, &gateway.ip) {
+        Ok(true) => {
+            println!(
+                "Configured PF firewall bypass on {} ({}).",
+                gateway.interface.green(),
+                "chapar anchor".green()
+            );
+            true
+        }
+        Ok(false) => false,
+        Err(e) => {
+            eprintln!("Warning: Failed to configure PF firewall bypass: {}", e);
+            false
+        }
+    };
+
     // Save runtime state
     let state = BypassState {
         active: true,
@@ -134,6 +154,7 @@ fn handle_start(force_refresh: bool) -> Result<()> {
         activated_at: BypassState::current_timestamp(),
         routes: cidrs,
         split_dns_active: true,
+        pf_bypass_active,
     };
     state.save()?;
 
@@ -183,7 +204,7 @@ fn handle_stop() -> Result<()> {
     };
 
     let resolver_exists = std::path::Path::new("/etc/resolver/ir").exists();
-    if routes_to_delete.is_empty() && !resolver_exists {
+    if routes_to_delete.is_empty() && !resolver_exists && !state.pf_bypass_active {
         println!("Split tunneling is already inactive.");
         return Ok(());
     }
@@ -196,6 +217,7 @@ fn handle_stop() -> Result<()> {
         0
     };
 
+    let _ = remove_pf_bypass();
     let _ = remove_split_dns();
     BypassState::clear()?;
 
@@ -253,6 +275,7 @@ fn handle_status(json_mode: bool) -> Result<()> {
             "vpn_running": vpn_info.is_running,
             "vpn_interface": vpn_info.tunnel_interface,
             "split_dns": state.split_dns_active,
+            "pf_bypass": state.pf_bypass_active,
         });
         println!("{}", serde_json::to_string_pretty(&json_output)?);
         return Ok(());
@@ -291,6 +314,9 @@ fn handle_status(json_mode: bool) -> Result<()> {
                 "Disabled".yellow()
             }
         );
+        if state.pf_bypass_active {
+            println!("  PF Bypass:        {}", "Active (chapar anchor)".green());
+        }
         println!("  Uptime:           {}", state.uptime_formatted());
     } else if let Some(ref gw) = physical_gw {
         println!("  Physical Gateway: {} ({})", gw.ip, gw.interface);

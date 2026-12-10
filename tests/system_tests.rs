@@ -42,7 +42,7 @@ fn test_cli_version_flag() {
         .read()
         .expect("Failed to execute binary with --version");
 
-    assert!(output.contains("chapar 0.1.0"));
+    assert!(output.contains(concat!("chapar ", env!("CARGO_PKG_VERSION"))));
 }
 
 #[test]

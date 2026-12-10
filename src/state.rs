@@ -58,6 +58,10 @@ pub struct BypassState {
 
     /// Whether split DNS (`/etc/resolver/ir`) is currently active.
     pub split_dns_active: bool,
+
+    /// Whether a PF firewall bypass anchor (`chapar`) is active.
+    #[serde(default)]
+    pub pf_bypass_active: bool,
 }
 
 impl Default for BypassState {
@@ -73,6 +77,7 @@ impl Default for BypassState {
             activated_at: 0,
             routes: Vec::new(),
             split_dns_active: false,
+            pf_bypass_active: false,
         }
     }
 }
@@ -201,6 +206,7 @@ mod tests {
             activated_at: 1700000000,
             routes: vec!["2.57.3.0/24".to_string(), "5.1.43.0/24".to_string()],
             split_dns_active: true,
+            pf_bypass_active: true,
         };
 
         let json = serde_json::to_string(&state).expect("Serialization failed");
@@ -222,6 +228,7 @@ mod tests {
             activated_at: BypassState::current_timestamp(),
             routes: vec!["185.188.104.0/22".to_string()],
             split_dns_active: true,
+            pf_bypass_active: false,
         };
 
         state.save_to_path(path).expect("Save to path failed");
