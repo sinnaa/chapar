@@ -6,10 +6,10 @@ class Chapar < Formula
 
   if Hardware::CPU.arm?
     url "https://github.com/sinnaa/chapar/releases/download/v0.2.0/chapar-v0.2.0-aarch64-apple-darwin.tar.gz"
-    sha256 "UPDATE_WITH_V0_2_0_AARCH64_SHA256"
+    sha256 "d58d2c1875dc7a830185f85d9a1e3100109cb3f05bf06432ca91c91efeac185e"
   else
     url "https://github.com/sinnaa/chapar/releases/download/v0.2.0/chapar-v0.2.0-x86_64-apple-darwin.tar.gz"
-    sha256 "UPDATE_WITH_V0_2_0_X86_64_SHA256"
+    sha256 "20e224d3e0f6a5c04b03b41236cc04403cb56cf2ef9c43f95e8f0211a09d07ff"
   end
 
   def install
